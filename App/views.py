@@ -113,12 +113,18 @@ def login_view(request):
     if not email or not password:
         return json_error('Email and password are required', 400)
 
-    user_obj = User.objects.filter(email__iexact=email).first()
-    if not user_obj:
+    matching_users = User.objects.filter(email__iexact=email).order_by('id')
+    if not matching_users.exists():
         return json_error('Invalid email or password', 401)
 
-    user = authenticate(request, username=user_obj.username, password=password)
-    if user is None or not user.is_active:
+    user = None
+    for candidate in matching_users:
+        auth_user = authenticate(request, username=candidate.username, password=password)
+        if auth_user is not None and auth_user.is_active:
+            user = auth_user
+            break
+
+    if user is None:
         return json_error('Invalid email or password', 401)
 
     if user.is_superuser:
@@ -673,7 +679,7 @@ def rooms(request):
             ).values_list('room__id', flat=True)
 
             overlapping_ids = set(list(filter(None, overlapping_room_ids)) + list(filter(None, legacy_overlapping)))
-            rooms = rooms.exclude(id__in=overlapping_ids)
+            rooms = rooms.exclude(id__in=overlapping_ids).exclude(status='MAINTENANCE')
         except Exception:
             pass
 
@@ -732,6 +738,12 @@ def add_room(request):
 
             return json_error(
                 'Room already exists'
+            )
+
+        if not RoomCategory.objects.filter(tenant=request.tenant).exists():
+            return json_error(
+                'No room categories found. Please create a room category first.',
+                400
             )
 
         category = RoomCategory.objects.get(
@@ -798,6 +810,12 @@ def edit_room(request, id):
         room = Room.objects.get(id=id, tenant=request.tenant)
 
         data = json.loads(request.body)
+
+        if not RoomCategory.objects.filter(tenant=request.tenant).exists():
+            return json_error(
+                'No room categories found. Please create a room category first.',
+                400
+            )
 
         category = RoomCategory.objects.get(
             id=data.get('category'),
@@ -891,13 +909,30 @@ def instant_booking(request):
         if err:
             return json_error(err, 400)
 
+        if not Room.objects.filter(tenant=request.tenant).exists():
+            return json_error(
+                'No rooms are available. Please create room categories and add rooms before creating a booking.',
+                400
+            )
+
         room_ids = data.get('rooms')
         if not room_ids:
             room_ids = [data.get('room')]
 
         selected_rooms = Room.objects.filter(id__in=room_ids, tenant=request.tenant)
         if not selected_rooms.exists():
+            if not Room.objects.filter(tenant=request.tenant, status='AVAILABLE').exists():
+                return json_error('No available rooms at the moment.', 400)
             return json_error('No valid rooms selected')
+
+        if selected_rooms.filter(status='MAINTENANCE').exists():
+            return json_error(
+                'Selected room is currently in maintenance and cannot be booked until housekeeping is completed.',
+                400
+            )
+
+        if selected_rooms.filter(status='OCCUPIED').exists():
+            return json_error('No available rooms at the moment.', 400)
 
         phone = data.get('phone')
 
@@ -1058,13 +1093,27 @@ def pre_booking(request):
         if err:
             return json_error(err, 400)
 
+        if not Room.objects.filter(tenant=request.tenant).exists():
+            return json_error(
+                'No rooms are available. Please create room categories and add rooms before creating a booking.',
+                400
+            )
+
         room_ids = data.get('rooms')
         if not room_ids:
             room_ids = [data.get('room')]
 
         selected_rooms = Room.objects.filter(id__in=room_ids, tenant=request.tenant)
         if not selected_rooms.exists():
+            if not Room.objects.filter(tenant=request.tenant, status='AVAILABLE').exists():
+                return json_error('No available rooms at the moment.', 400)
             return json_error('No valid rooms selected')
+
+        if selected_rooms.filter(status='MAINTENANCE').exists():
+            return json_error(
+                'Selected room is currently in maintenance and cannot be booked until housekeeping is completed.',
+                400
+            )
 
         new_checkin = data.get(
             'check_in'
@@ -2599,8 +2648,18 @@ def get_inventory(request):
     if request.method != 'GET':
         return json_error('Invalid request method', 405)
     try:
-        items = InventoryItem.objects.filter(tenant=request.tenant).order_by('name')
-        data = [{'id': item.id, 'name': item.name, 'quantity': item.quantity, 'laundry_quantity': item.laundry_quantity} for item in items]
+        items = InventoryItem.objects.filter(tenant=request.tenant).select_related('category').order_by('name')
+        data = [
+            {
+                'id': item.id,
+                'name': item.name,
+                'category_id': item.category_id,
+                'category_name': item.category.name if item.category else '',
+                'quantity': item.quantity,
+                'laundry_quantity': item.laundry_quantity,
+            }
+            for item in items
+        ]
 
         # Also fetch rooms in maintenance
         maintenance_rooms = Room.objects.filter(tenant=request.tenant, status='MAINTENANCE').select_related('category')
@@ -2628,22 +2687,190 @@ def add_inventory(request):
         data, err = read_json_body(request)
         if err:
             return json_error(err, 400)
-        name = data.get('name')
-        quantity = int(data.get('quantity', 0))
+        name = str((data or {}).get('name') or '').strip()
+        quantity = int((data or {}).get('quantity', 0))
+        category_id = (data or {}).get('category_id')
 
         if not name:
             return json_error('Name is required')
 
-        item, created = InventoryItem.objects.get_or_create(tenant=request.tenant, name=name)
+        category = None
+        if category_id not in (None, ''):
+            try:
+                category = LaundryCategory.objects.get(id=category_id, tenant=request.tenant)
+            except LaundryCategory.DoesNotExist:
+                return json_error('Laundry category not found', 404)
+
+        item, created = InventoryItem.objects.get_or_create(
+            tenant=request.tenant,
+            name=name,
+            defaults={'category': category, 'quantity': quantity},
+        )
         if not created:
             item.quantity += quantity
-        else:
-            item.quantity = quantity
-        item.save()
+            if category is not None:
+                item.category = category
+            item.save()
 
         return json_success('Inventory added', {'id': item.id})
     except Exception as e:
         return json_error(str(e), 500)
+
+
+@csrf_exempt
+@tenant_required
+def edit_inventory(request, id):
+    if request.method not in ('PUT', 'PATCH'):
+        return json_error('Invalid request method', 405)
+
+    try:
+        item = InventoryItem.objects.get(id=id, tenant=request.tenant)
+        data, err = read_json_body(request)
+        if err:
+            return json_error(err, 400)
+
+        name = str((data or {}).get('name') if 'name' in (data or {}) else item.name).strip()
+        if not name:
+            return json_error('Item name is required', 400)
+
+        if InventoryItem.objects.filter(tenant=request.tenant, name=name).exclude(id=item.id).exists():
+            return json_error('An inventory item with this name already exists', 409)
+
+        if 'category_id' in (data or {}):
+            category_id = (data or {}).get('category_id')
+            if category_id in (None, ''):
+                item.category = None
+            else:
+                try:
+                    item.category = LaundryCategory.objects.get(id=category_id, tenant=request.tenant)
+                except LaundryCategory.DoesNotExist:
+                    return json_error('Laundry category not found', 404)
+
+        item.name = name
+        item.save()
+        return json_success('Inventory item updated', {
+            'id': item.id,
+            'name': item.name,
+            'category_id': item.category_id,
+            'category_name': item.category.name if item.category else '',
+        })
+    except InventoryItem.DoesNotExist:
+        return json_error('Item not found', 404)
+    except Exception as e:
+        return json_error(str(e), 500)
+
+
+# =========================================================
+# LAUNDRY CATEGORIES
+# =========================================================
+
+@tenant_required
+def laundry_categories(request):
+    if request.method != 'GET':
+        return json_error('Invalid request method', 405)
+    categories = LaundryCategory.objects.filter(tenant=request.tenant).order_by('name')
+    data = [
+        {
+            'id': c.id,
+            'name': c.name,
+            'description': c.description or '',
+            'item_count': c.items.count(),
+            'created_at': c.created_at.isoformat() if c.created_at else None,
+        }
+        for c in categories
+    ]
+    return json_success('Laundry categories fetched', data)
+
+
+@csrf_exempt
+@tenant_required
+def add_laundry_category(request):
+    if request.method != 'POST':
+        return json_error('Invalid request method', 405)
+
+    data, err = read_json_body(request)
+    if err:
+        return json_error(err, 400)
+
+    name = str((data or {}).get('name') or '').strip()
+    description = str((data or {}).get('description') or '').strip()
+
+    if not name:
+        return json_error('Category name is required', 400)
+    if len(name) > 100:
+        return json_error('Category name must be 100 characters or fewer', 400)
+
+    if LaundryCategory.objects.filter(tenant=request.tenant, name__iexact=name).exists():
+        return json_error('A laundry category with this name already exists', 409)
+
+    category = LaundryCategory.objects.create(
+        tenant=request.tenant,
+        name=name,
+        description=description or None,
+    )
+    return json_success('Laundry category created', {
+        'id': category.id,
+        'name': category.name,
+        'description': category.description or '',
+    }, 201)
+
+
+@csrf_exempt
+@tenant_required
+def edit_laundry_category(request, id):
+    if request.method not in ('PUT', 'PATCH'):
+        return json_error('Invalid request method', 405)
+
+    try:
+        category = LaundryCategory.objects.get(id=id, tenant=request.tenant)
+    except LaundryCategory.DoesNotExist:
+        return json_error('Laundry category not found', 404)
+
+    data, err = read_json_body(request)
+    if err:
+        return json_error(err, 400)
+
+    name = str((data or {}).get('name') if 'name' in (data or {}) else category.name).strip()
+    if not name:
+        return json_error('Category name is required', 400)
+    if len(name) > 100:
+        return json_error('Category name must be 100 characters or fewer', 400)
+
+    if LaundryCategory.objects.filter(tenant=request.tenant, name__iexact=name).exclude(id=category.id).exists():
+        return json_error('A laundry category with this name already exists', 409)
+
+    if 'description' in (data or {}):
+        desc = str((data or {}).get('description') or '').strip()
+        category.description = desc or None
+
+    category.name = name
+    category.save()
+    return json_success('Laundry category updated', {
+        'id': category.id,
+        'name': category.name,
+        'description': category.description or '',
+    })
+
+
+@csrf_exempt
+@tenant_required
+def delete_laundry_category(request, id):
+    if request.method != 'DELETE':
+        return json_error('Invalid request method', 405)
+
+    try:
+        category = LaundryCategory.objects.get(id=id, tenant=request.tenant)
+    except LaundryCategory.DoesNotExist:
+        return json_error('Laundry category not found', 404)
+
+    if category.items.exists():
+        return json_error(
+            'Cannot delete this category because inventory items are still assigned to it. Please reassign those items first.',
+            400,
+        )
+
+    category.delete()
+    return json_success('Laundry category deleted')
 
 
 
@@ -2665,6 +2892,76 @@ def restock_inventory(request):
         item.save()
         
         return json_success('Inventory restocked')
+    except InventoryItem.DoesNotExist:
+        return json_error('Item not found', 404)
+    except Exception as e:
+        return json_error(str(e), 500)
+
+
+@csrf_exempt
+@tenant_required
+def reduce_inventory(request):
+    if request.method != 'POST':
+        return json_error('Invalid request method', 405)
+
+    try:
+        data, err = read_json_body(request)
+        if err:
+            return json_error(err, 400)
+
+        item_id = (data or {}).get('id')
+        try:
+            quantity = int((data or {}).get('quantity'))
+        except (TypeError, ValueError):
+            return json_error('Valid positive quantity is required', 400)
+
+        if quantity < 1:
+            return json_error('Quantity to reduce must be at least 1', 400)
+
+        item = InventoryItem.objects.get(id=item_id, tenant=request.tenant)
+        if quantity > item.quantity:
+            return json_error(
+                f'Cannot reduce by {quantity}. Only {item.quantity} available in stock.',
+                400,
+            )
+
+        item.quantity -= quantity
+        item.save(update_fields=['quantity'])
+
+        return json_success('Inventory stock reduced', {
+            'id': item.id,
+            'quantity': item.quantity,
+            'laundry_quantity': item.laundry_quantity,
+        })
+    except InventoryItem.DoesNotExist:
+        return json_error('Item not found', 404)
+    except Exception as e:
+        return json_error(str(e), 500)
+
+
+@csrf_exempt
+@tenant_required
+def delete_inventory(request, id):
+    if request.method != 'DELETE':
+        return json_error('Invalid request method', 405)
+
+    try:
+        item = InventoryItem.objects.get(id=id, tenant=request.tenant)
+
+        if item.laundry_quantity > 0:
+            return json_error(
+                f'Cannot delete "{item.name}" because {item.laundry_quantity} unit(s) are currently in laundry. Please process pending laundry first.',
+                400,
+            )
+
+        if MaintenanceLog.objects.filter(tenant=request.tenant, inventory_item=item).exists():
+            return json_error(
+                f'Cannot delete "{item.name}" because it is referenced by historical maintenance logs.',
+                400,
+            )
+
+        item.delete()
+        return json_success('Inventory item deleted')
     except InventoryItem.DoesNotExist:
         return json_error('Item not found', 404)
     except Exception as e:

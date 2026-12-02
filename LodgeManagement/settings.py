@@ -53,9 +53,9 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'corsheaders.middleware.CorsMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
-    'corsheaders.middleware.CorsMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
@@ -66,14 +66,10 @@ MIDDLEWARE = [
 CORS_ALLOWED_ORIGINS = [
     'https://lodgemanagement.netlify.app',
     'http://localhost:5173',
+    'http://127.0.0.1:5173',
 ]
 
 CORS_ALLOW_CREDENTIALS = True
-
-CSRF_TRUSTED_ORIGINS = [
-    'https://lodgemanagement.netlify.app',
-    'http://localhost:5173',
-]
 
 ROOT_URLCONF = 'LodgeManagement.urls'
 
@@ -94,11 +90,22 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'LodgeManagement.wsgi.application'
 
-# Session / CSRF settings for web
-SESSION_COOKIE_SAMESITE = 'Lax'
+# Session / CSRF settings for web (cross-site HTTPS on Render+Netlify, same-site Lax in local dev)
 SESSION_COOKIE_HTTPONLY = True
+if DEBUG:
+    SESSION_COOKIE_SAMESITE = 'Lax'
+    SESSION_COOKIE_SECURE = False
+    CSRF_COOKIE_SAMESITE = 'Lax'
+    CSRF_COOKIE_SECURE = False
+else:
+    SESSION_COOKIE_SAMESITE = 'None'
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SAMESITE = 'None'
+    CSRF_COOKIE_SECURE = True
+
 CSRF_TRUSTED_ORIGINS = os.environ.get(
-    'DJANGO_CSRF_TRUSTED_ORIGINS', 'http://localhost:8000,http://127.0.0.1:8000'
+    'DJANGO_CSRF_TRUSTED_ORIGINS',
+    'https://lodgemanagement.netlify.app,http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000',
 ).split(',')
 
 

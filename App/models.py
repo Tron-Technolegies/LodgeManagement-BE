@@ -200,8 +200,30 @@ class Settings(models.Model):
         return f"System Settings ({self.tenant.name})" if self.tenant else "System Settings"
 
 
+class LaundryCategory(models.Model):
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE)
+    name = models.CharField(max_length=100)
+    description = models.TextField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['tenant', 'name'], name='unique_laundry_category_per_tenant')
+        ]
+
+    def __str__(self):
+        return self.name
+
+
 class InventoryItem(models.Model):
     tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE)
+    category = models.ForeignKey(
+        LaundryCategory,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='items',
+    )
     name = models.CharField(max_length=100)
     quantity = models.IntegerField(default=0)
     laundry_quantity = models.IntegerField(default=0)

@@ -60,7 +60,14 @@ urlpatterns = [
     
     path('inventory/',views.get_inventory,name='get_inventory'),
     path('add-inventory/',views.add_inventory,name='add_inventory'),
+    path('edit-inventory/<int:id>/',views.edit_inventory,name='edit_inventory'),
     path('restock-inventory/',views.restock_inventory,name='restock_inventory'),
+    path('reduce-inventory/',views.reduce_inventory,name='reduce_inventory'),
+    path('delete-inventory/<int:id>/',views.delete_inventory,name='delete_inventory'),
+    path('laundry-categories/',views.laundry_categories,name='laundry_categories'),
+    path('add-laundry-category/',views.add_laundry_category,name='add_laundry_category'),
+    path('edit-laundry-category/<int:id>/',views.edit_laundry_category,name='edit_laundry_category'),
+    path('delete-laundry-category/<int:id>/',views.delete_laundry_category,name='delete_laundry_category'),
     path('complete-maintenance/',views.complete_maintenance,name='complete_maintenance'),
     path('process-laundry/',views.process_laundry,name='process_laundry'),
 ]
