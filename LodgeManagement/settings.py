@@ -94,17 +94,18 @@ WSGI_APPLICATION = 'LodgeManagement.wsgi.application'
 # Session / CSRF settings for web (cross-site HTTPS on Render+Netlify, same-site Lax in local dev)
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_DOMAIN = None
-if DEBUG:
-    SESSION_COOKIE_SAMESITE = 'Lax'
-    SESSION_COOKIE_SECURE = False
-    CSRF_COOKIE_SAMESITE = 'Lax'
-    CSRF_COOKIE_SECURE = False
-else:
+_is_production = ('RENDER' in os.environ) or (not DEBUG)
+if _is_production:
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     SESSION_COOKIE_SAMESITE = 'None'
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SAMESITE = 'None'
     CSRF_COOKIE_SECURE = True
+else:
+    SESSION_COOKIE_SAMESITE = 'Lax'
+    SESSION_COOKIE_SECURE = False
+    CSRF_COOKIE_SAMESITE = 'Lax'
+    CSRF_COOKIE_SECURE = False
 
 CSRF_TRUSTED_ORIGINS = os.environ.get(
     'DJANGO_CSRF_TRUSTED_ORIGINS',
