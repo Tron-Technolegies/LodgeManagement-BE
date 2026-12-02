@@ -31,7 +31,8 @@ load_dotenv(BASE_DIR / '.env') if _dotenv_available else None
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', 'django-insecure-+60sl3w%2gvhp$a&i)=t4v3oo8a194+_-67tm51&obugyk&fno')
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.environ.get('DJANGO_DEBUG', 'True') != 'False'
+_default_debug = 'False' if 'RENDER' in os.environ else 'True'
+DEBUG = os.environ.get('DJANGO_DEBUG', _default_debug).strip().lower() not in ('false', '0', 'no')
 
 ALLOWED_HOSTS = os.environ.get(
     'DJANGO_ALLOWED_HOSTS',
@@ -92,12 +93,14 @@ WSGI_APPLICATION = 'LodgeManagement.wsgi.application'
 
 # Session / CSRF settings for web (cross-site HTTPS on Render+Netlify, same-site Lax in local dev)
 SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_DOMAIN = None
 if DEBUG:
     SESSION_COOKIE_SAMESITE = 'Lax'
     SESSION_COOKIE_SECURE = False
     CSRF_COOKIE_SAMESITE = 'Lax'
     CSRF_COOKIE_SECURE = False
 else:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     SESSION_COOKIE_SAMESITE = 'None'
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SAMESITE = 'None'
