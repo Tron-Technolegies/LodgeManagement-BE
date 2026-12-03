@@ -3300,7 +3300,7 @@ def main_admin_overview(request):
     now = timezone.now()
     seven_days_ago = now - timedelta(days=7)
 
-    tenants = Tenant.objects.prefetch_related('users__user', 'trial_history').order_by('-created_at')
+    tenants = Tenant.objects.select_related('settings').prefetch_related('users__user', 'trial_history').order_by('-created_at')
     rows = []
 
     active_count = 0
@@ -3333,6 +3333,7 @@ def main_admin_overview(request):
         owner_email = owner_user.email if owner_user else ''
 
         extension_count = sum(1 for h in tenant.trial_history.all() if h.action == 'EXTENDED')
+        tenant_settings = getattr(tenant, 'settings', None)
 
         rows.append({
             'id': tenant.id,
@@ -3342,6 +3343,8 @@ def main_admin_overview(request):
             'owner_name': owner_name,
             'owner_email': owner_email,
             'owner_phone': tenant.owner_phone or '',
+            'company_address': (tenant_settings.company_address or '') if tenant_settings else '',
+            'gst_number': (tenant_settings.gst_number or '') if tenant_settings else '',
             'registered_at': tenant.created_at.isoformat() if tenant.created_at else None,
             'trial_started_at': tenant.trial_started_at.isoformat() if tenant.trial_started_at else None,
             'trial_ends_at': tenant.trial_ends_at.isoformat() if tenant.trial_ends_at else None,
