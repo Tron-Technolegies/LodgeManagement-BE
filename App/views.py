@@ -13,7 +13,7 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
-from django.db.models import Sum, Q
+from django.db.models import Sum, Q, Count
 from django.db import transaction
 from django.utils import timezone
 from django.utils.text import slugify
@@ -2289,22 +2289,26 @@ def customer_history_report(request):
     try:
         name = request.GET.get('name', '').strip()
         phone = request.GET.get('phone', '').strip()
-        
-        if not name and not phone:
-            return json_success('No query provided', [])
-            
+
         guest_qs = Guest.objects.filter(tenant=request.tenant)
         if name:
             guest_qs = guest_qs.filter(full_name__icontains=name)
         if phone:
             guest_qs = guest_qs.filter(phone_number__icontains=phone)
-            
+
         bookings = Booking.objects.filter(tenant=request.tenant, guest__in=guest_qs).select_related(
             'guest', 'room', 'room__category'
         ).prefetch_related(
             'rooms', 'rooms__category'
         ).order_by('-created_at')
-        
+
+        visit_counts = {
+            (row['guest__full_name'], row['guest__phone_number']): row['cnt']
+            for row in Booking.objects.filter(tenant=request.tenant).values(
+                'guest__full_name', 'guest__phone_number'
+            ).annotate(cnt=Count('id'))
+        }
+
         data = []
         for b in bookings:
             rooms_list = list(b.rooms.all())
@@ -2312,10 +2316,10 @@ def customer_history_report(request):
                 rooms_list = [b.room]
             rooms_str = ", ".join([r.room_number for r in rooms_list if r])
             categories_str = ", ".join(list(set([r.category.name for r in rooms_list if r and getattr(r, 'category', None)])))
-            
+
             fmt_d = lambda d: timezone.localtime(d).date().strftime('%d-%m-%Y') if d else '-'
-            total_visits = Booking.objects.filter(tenant=request.tenant, guest__full_name=b.guest.full_name, guest__phone_number=b.guest.phone_number).count()
-            
+            total_visits = visit_counts.get((b.guest.full_name, b.guest.phone_number), 1)
+
             data.append({
                 'bookingId': f"B-{str(b.id).zfill(4)}",
                 'guest': b.guest.full_name,
@@ -2330,7 +2334,7 @@ def customer_history_report(request):
                 'checkOut': fmt_d(b.expected_check_out),
                 'status': _booking_status_front(b.status).upper(),
             })
-            
+
         return json_success('Customer history report fetched', data)
     except Exception as e:
         return json_error(str(e))
@@ -2482,7 +2486,7 @@ def edit_booking(request, booking_id):
             
         booking.save()
         
-        return json_success('Booking updated', {'id': booking.id})
+        return json_success('Booking updated', _booking_to_dict(booking))
     except Booking.DoesNotExist:
         return json_error('Booking not found', 404)
     except Exception as e:
