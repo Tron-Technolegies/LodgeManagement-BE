@@ -1266,6 +1266,12 @@ def _booking_to_dict(b):
     if amount_due < 0:
         amount_due = 0
 
+    payments_list = list(b.payment_set.all())
+    adv_payment = next((p for p in payments_list if p.note == 'Advance Payment'), None)
+    if not adv_payment and payments_list:
+        adv_payment = payments_list[-1]
+    advance_payment_method = adv_payment.payment_method if adv_payment else 'CASH'
+
     serialized_rooms = []
     for r in rooms_list:
         if r:
@@ -1296,7 +1302,10 @@ def _booking_to_dict(b):
         'guest': {
             'full_name': getattr(b.guest, 'full_name', ''),
             'phone': getattr(b.guest, 'phone_number', ''),
+            'address': getattr(b.guest, 'address', '') or '',
+            'id_proof': getattr(b.guest, 'id_proof', '') or '',
         },
+        'advance_payment_method': advance_payment_method,
         'room': {
             'id': primary_room.id if primary_room else None,
             'room_number': primary_room.room_number if primary_room else '',
@@ -1314,7 +1323,7 @@ def bookings(request):
     if request.method != 'GET':
         return json_error('Invalid request method', 405)
 
-    qs = Booking.objects.filter(tenant=request.tenant).select_related('guest', 'room', 'room__category').prefetch_related('rooms', 'rooms__category').order_by('-created_at')
+    qs = Booking.objects.filter(tenant=request.tenant).select_related('guest', 'room', 'room__category').prefetch_related('rooms', 'rooms__category', 'payment_set').order_by('-created_at')
 
     status_filter = request.GET.get('status')
     search = request.GET.get('search')
@@ -2352,7 +2361,7 @@ def edit_booking(request, booking_id):
         incharge_staff = data.get('incharge_staff')
         number_of_guests = data.get('number_of_guests')
         
-        if guest_name or phone or address or id_proof:
+        if any(v is not None for v in (guest_name, phone, address, id_proof)):
             guest = booking.guest
             if guest_name:
                 guest.full_name = guest_name
@@ -2420,7 +2429,8 @@ def edit_booking(request, booking_id):
             booking.tariff_amount = Decimal(str(tariff_amount or 0))
              
         if advance_payment is not None:
-            advance_method = _normalize_payment_method(data.get('advance_payment_method'))
+            raw_advance_method = data.get('advance_payment_method')
+            advance_method = _normalize_payment_method(raw_advance_method) if raw_advance_method else None
             payment_date_str = data.get('payment_date')
             
             old_advance = getattr(booking, 'advance_payment', None) or Decimal('0')
@@ -2437,7 +2447,7 @@ def edit_booking(request, booking_id):
                         tenant=request.tenant,
                         booking=booking,
                         amount=new_advance,
-                        payment_method=advance_method,
+                        payment_method=advance_method or 'CASH',
                         note='Advance Payment'
                     )
                 elif adv_payment:
