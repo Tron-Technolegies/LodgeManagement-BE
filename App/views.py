@@ -1259,14 +1259,15 @@ def _booking_to_dict(b):
     
     primary_room = rooms_list[0] if rooms_list else b.room
     category = getattr(primary_room, 'category', None) if primary_room else None
+    payments_list = list(b.payment_set.all())
+    payments_total = sum((p.amount or Decimal('0')) for p in payments_list)
     # Net charges should include any deductions/extra charges added at checkout.
     net_amount = (b.tariff_amount or 0) + (b.deduction_amount or 0)
-    amount_paid = b.total_paid
+    amount_paid = payments_total if payments_list else (b.total_paid or 0)
     amount_due = (net_amount or 0) - (amount_paid or 0)
     if amount_due < 0:
         amount_due = 0
 
-    payments_list = list(b.payment_set.all())
     adv_payment = next((p for p in payments_list if p.note == 'Advance Payment'), None)
     if not adv_payment and payments_list:
         adv_payment = payments_list[-1]
